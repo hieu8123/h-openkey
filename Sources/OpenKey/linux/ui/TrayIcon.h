@@ -34,6 +34,7 @@ public:
 
     void show();
     void refresh();
+    void showInfo(const QString& message);
     void showWarning(const QString& message);
     void setRuntimeWarning(const QString& message);
 
@@ -55,6 +56,7 @@ private:
     QActionGroup* _codeTableGroup = nullptr;
     QString _runtimeWarning;
     bool _updateNotificationPending = false;
+    QString _notifiedVersion;
 };
 
 } // namespace openkey

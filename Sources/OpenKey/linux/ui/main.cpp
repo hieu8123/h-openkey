@@ -17,6 +17,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <csignal>
 #include <cstring>
 #include <unistd.h>
@@ -28,6 +29,7 @@
 #include "OpenKeyCore.h"
 #include "ProcessWatchdog.h"
 #include "SessionLockMonitor.h"
+#include "DebugLog.h"
 #include "MainWindow.h"
 #include "SingleInstance.h"
 #include "StartupManager.h"
@@ -227,6 +229,9 @@ int main(int argc, char** argv) {
         vLanguage = 0;
     }
 
+    // Bat lai log truoc khi tao driver de ghi duoc ca luc khoi dong.
+    openkey::restoreDebugLogging();
+
     std::string notice;
     auto backend = openkey::createBackend(config.backend, notice);
 
@@ -337,6 +342,7 @@ int main(int argc, char** argv) {
     window.resize(680, 520);
 
     auto showPanel = [&] {
+        updateChecker.checkIfStale();
         window.refreshFromState();
         window.show();
         window.raise();
@@ -365,6 +371,23 @@ int main(int argc, char** argv) {
     tray.show();
     QTimer::singleShot(2500, &updateChecker,
                        [&updateChecker] { updateChecker.checkForUpdates(); });
+    // Bo go chay suot ca phien, chi hoi mot lan luc khoi dong thi may de nhieu
+    // ngay khong bao gio biet co ban moi.
+    QTimer updateTimer;
+    updateTimer.setInterval(std::chrono::hours(6));
+    QObject::connect(&updateTimer, &QTimer::timeout, &updateChecker,
+                     [&updateChecker] { updateChecker.checkForUpdates(); });
+    updateTimer.start();
+    bool updateSucceeded = false;
+    const QString updateResult =
+        openkey::UpdateInstaller::takeResultMessage(updateSucceeded);
+    if (!updateResult.isEmpty()) {
+        // Doi khay he thong nhan bieu tuong roi moi hien thong bao.
+        QTimer::singleShot(1500, &tray, [&tray, updateResult, updateSucceeded] {
+            if (updateSucceeded) tray.showInfo(updateResult);
+            else tray.showWarning(updateResult);
+        });
+    }
     if (!sourceActivationError.isEmpty()) {
         const QString warning = requestedVietnamese
             ? QObject::tr("Đã giữ chế độ tiếng Anh để tránh mất chữ: %1")

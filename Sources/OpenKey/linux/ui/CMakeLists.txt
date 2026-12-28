@@ -6,6 +6,7 @@ add_executable(h-openkey
     main.cpp
     ReleaseVersion.cpp
     UpdateChecker.cpp
+    UpdateInstaller.cpp
     ConvertToolDialog.cpp
     MacroDialog.cpp
     SingleInstance.cpp

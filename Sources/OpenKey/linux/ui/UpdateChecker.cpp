@@ -28,11 +28,17 @@ bool isTrustedReleaseUrl(const QUrl& url) {
 } // namespace
 
 UpdateChecker::UpdateChecker(QObject* parent)
-    : QObject(parent), _network(this) {}
+    : QObject(parent), _network(this), _installer(this) {
+    connect(&_installer, &UpdateInstaller::progress, this,
+            &UpdateChecker::installProgress);
+    connect(&_installer, &UpdateInstaller::failed, this,
+            &UpdateChecker::installFailed);
+}
 
 void UpdateChecker::checkForUpdates(bool userInitiated) {
-    if (_checking) return;
+    if (_checking || _installer.running()) return;
     _checking = true;
+    _sinceCheck.start();
     emit checkStarted();
 
     QNetworkRequest request(kLatestReleaseApi);
@@ -77,9 +83,11 @@ void UpdateChecker::checkForUpdates(bool userInitiated) {
         if (newer && isTrustedReleaseUrl(url)) {
             _availableVersion = version;
             _availableUrl = url;
+            _availableAsset = {};
+            findSourceAsset(release, version, _availableAsset);
             emit checkFinished(
                 true, version,
-                tr("Có bản H-OpenKey %1. Bấm Tải bản mới để cập nhật.")
+                tr("Có bản H-OpenKey %1. Bấm Cập nhật để cài ngay.")
                     .arg(version),
                 userInitiated);
             return;
@@ -95,14 +103,26 @@ void UpdateChecker::checkForUpdates(bool userInitiated) {
     });
 }
 
+void UpdateChecker::checkIfStale() {
+    constexpr qint64 kStaleMs = 5 * 60 * 1000;
+    if (!_sinceCheck.isValid() || _sinceCheck.elapsed() > kStaleMs) {
+        checkForUpdates();
+    }
+}
+
 bool UpdateChecker::hasAvailableRelease() const {
     return !_availableVersion.isEmpty() && _availableUrl.isValid();
 }
 
 QString UpdateChecker::availableVersion() const { return _availableVersion; }
 
-void UpdateChecker::openAvailableRelease() const {
-    if (hasAvailableRelease()) QDesktopServices::openUrl(_availableUrl);
+void UpdateChecker::installAvailableRelease() {
+    if (!hasAvailableRelease() || _installer.running()) return;
+    if (_availableAsset.url.isEmpty() || !UpdateInstaller::canInstall()) {
+        QDesktopServices::openUrl(_availableUrl);
+        return;
+    }
+    _installer.start(_availableVersion, _availableAsset);
 }
 
 } // namespace openkey

@@ -6,6 +6,26 @@
 
 ## H-OpenKey (Linux)
 
+##### Version 1.3.6: (28/12/2026)
+
+- Nút **Cập nhật** tự tải bản mới, đối chiếu SHA-256, biên dịch, cài rồi khởi
+  động lại bộ gõ, không còn mở trang GitHub. Chỉ hỏi mật khẩu một lần khi tệp hệ
+  thống thay đổi; bản mới không chạy được thì tự quay lại bản đang dùng.
+- Hỏi GitHub Releases mỗi khi mở bảng điều khiển và 6 giờ một lần, thay vì chỉ
+  một lần lúc khởi động.
+- Sửa số phiên bản: các bản 1.3.3–1.3.5 vẫn tự nhận là 1.3.2 nên luôn báo có bản
+  mới. Workflow phát hành nay từ chối tag lệch với `CMakeLists.txt`.
+- CapsLock và Shift: tính sẵn chữ hoa/thường thay vì tắt/bật CapsLock mỗi lần bỏ
+  dấu; Shift + CapsLock ra chữ thường; CapsLock không còn tác động tới số và dấu
+  câu; giữ hai phím Shift rồi nhả một bên không mất Shift; bàn phím ngắt kết nối
+  khi đang giữ phím không làm kẹt Shift.
+- Chrome: không chèn dấu cách đệm vào ô nhập trên trang web nữa; chỉ thanh địa
+  chỉ dùng Shift + Left để xoá cả phần gợi ý.
+- Dolphin/Konsole và ứng dụng Qt: không còn đảo thứ tự chữ có dấu ("bngỗ") do chế
+  độ đồng bộ của IBus.
+- Nhật ký gỡ lỗi được giữ qua lần khởi động lại; nhận lại bàn phím không dây sau
+  khi máy ngủ.
+
 ##### Version 1.3.2: (24/08/2026)
 
 - Khôi phục `xkb:custom` khi GNOME làm mất H-OpenKey Layout khỏi danh sách

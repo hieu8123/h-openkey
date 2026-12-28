@@ -12,8 +12,16 @@ set -euo pipefail
 REPO="hieu8123/h-openkey"
 PREFIX="${OPENKEY_PREFIX:-$HOME/.local}"
 UNIT_DIR="$HOME/.config/systemd/user"
+IBUS_SYNC_ENV="$HOME/.config/environment.d/90-h-openkey-ibus-sync.conf"
+# Dấu để bản vừa khởi động lại báo cho người dùng biết cập nhật xong hay hỏng.
+UPDATE_MARKER="${XDG_CACHE_HOME:-$HOME/.cache}/h-openkey/updated-to"
 WORK=""
 INSTALL_USER="$(id -un)"
+
+# Bước --root-* chạy sẵn bằng quyền root (qua pkexec), không cần sudo nữa.
+if [ "$(id -u)" -eq 0 ]; then
+    sudo() { "$@"; }
+fi
 
 say()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m==>\033[0m %s\n' "$*" >&2; }
@@ -100,6 +108,9 @@ uninstall() {
     rm -f "$PREFIX/lib/systemd/user/h-openkey.service"
     rm -f "$HOME/.config/autostart/h-openkey.desktop"
     rm -f "$HOME/.config/xkb/symbols/hopenkey"
+    if grep -q "Tu sinh boi H-OpenKey" "$IBUS_SYNC_ENV" 2>/dev/null; then
+        rm -f "$IBUS_SYNC_ENV"
+    fi
     if grep -q "Managed by H-OpenKey" \
         "$HOME/.config/xkb/rules/evdev.xml" 2>/dev/null; then
         rm -f "$HOME/.config/xkb/rules/evdev.xml"
@@ -173,6 +184,9 @@ SKIP_DEPS=0
 LOCAL_SRC=""
 NO_ENABLE=0
 ACCEPT_US_LAYOUT=0
+UPDATE=0
+ROOT_STEP=""
+ROOT_SYMBOLS=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --uninstall)   uninstall ;;
@@ -180,6 +194,12 @@ while [ $# -gt 0 ]; do
         --from-source) LOCAL_SRC="${2:-}"; shift ;;
         --no-enable)   NO_ENABLE=1 ;;
         --accept-us-layout) ACCEPT_US_LAYOUT=1 ;;
+        # Nút "Cập nhật" trong ứng dụng gọi: không có terminal, chỉ hỏi mật khẩu
+        # bằng hộp thoại hệ thống khi thật sự phải thay tệp hệ thống.
+        --update)      UPDATE=1 ;;
+        # Nội bộ: phần việc cần root của --update.
+        --root-deps)   ROOT_STEP=deps ;;
+        --root-files)  ROOT_STEP=files; ROOT_SYMBOLS="${2:-}"; shift ;;
         -h|--help)
             sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
@@ -246,17 +266,21 @@ install_deps() {
     case "$pm" in
         apt-get)
             sudo apt-get update
+            # Plugin SVG: thieu thi icon khay khong nap duoc tu theme, Qt phai
+            # ghi pixmap ra file tam va icon hay bi mat. Ubuntu moi tach goi.
+            local svg=libqt6svg6
+            apt-cache show qt6-svg-plugins >/dev/null 2>&1 && svg=qt6-svg-plugins
             sudo apt-get install -y --no-install-recommends \
-                cmake g++ pkg-config qt6-base-dev libxkbcommon-dev
+                cmake g++ pkg-config qt6-base-dev libxkbcommon-dev "$svg"
             ;;
         dnf)
             sudo dnf install -y \
                 cmake gcc-c++ pkgconf-pkg-config qt6-qtbase-devel \
-                libxkbcommon-devel
+                libxkbcommon-devel qt6-qtsvg
             ;;
         pacman)
             sudo pacman -S --needed --noconfirm \
-                cmake gcc pkgconf qt6-base libxkbcommon
+                cmake gcc pkgconf qt6-base libxkbcommon qt6-svg
             ;;
         zypper)
             sudo zypper install -y \
@@ -295,17 +319,31 @@ fetch_source() {
 
 # --- biên dịch và cài đặt ---------------------------------------------------
 
-build_install() {
-    say "Đang biên dịch (mất khoảng một đến hai phút)"
+configure_build() {
     cmake -S "$SRC" -B "$WORK/build" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$PREFIX" >/dev/null
-    cmake --build "$WORK/build" --parallel >/dev/null
+}
+
+build() {
+    say "Đang biên dịch (mất khoảng một đến hai phút)"
+    if ! configure_build; then
+        [ "$UPDATE" -eq 1 ] || die "Không cấu hình được bản dựng."
+        say "Thiếu gói để biên dịch, hãy nhập mật khẩu trong hộp thoại để cài"
+        pkexec /bin/bash "$SRC/packaging/install.sh" --root-deps >/dev/null \
+            || die "Chưa cài được gói cần để biên dịch; vẫn giữ bản đang dùng."
+        rm -rf "$WORK/build"
+        configure_build || die "Không cấu hình được bản dựng."
+    fi
+    cmake --build "$WORK/build" --parallel >/dev/null \
+        || die "Biên dịch không thành công; vẫn giữ bản đang dùng."
 
     say "Chạy kiểm thử"
     ctest --test-dir "$WORK/build" --output-on-failure >/dev/null \
         || die "Kiểm thử không đạt, dừng cài để bạn không nhận một bản lỗi."
+}
 
+install_build() {
     say "Cài vào $PREFIX"
     cmake --install "$WORK/build" >/dev/null
 
@@ -346,6 +384,50 @@ install_driver_access() {
     sudo udevadm control --reload-rules
     sudo udevadm trigger --subsystem-match=misc --action=change 2>/dev/null || true
     sudo udevadm trigger --subsystem-match=input --action=change 2>/dev/null || true
+}
+
+# IBus mac dinh chay bat dong bo: GTK (terminal, Chrome/Zalo/Facebook...) gui
+# tung phim sang ibus-daemon roi doi tra loi, nen Backspace H-OpenKey phat co the
+# toi SAU chu moi ("dep" thay vi "đẹp"). Che do dong bo giu dung thu tu. Ap dung
+# cho app mo sau lan dang nhap ke tiep.
+# Phai la "true", KHONG phai "1": GTK coi ca hai la dong bo, con plugin IBus cua
+# Qt chi bat dong bo khi gia tri la so 1. Qt dong bo thi chu co dau (CommitText)
+# toi SAU phim thuong go lien sau ("bngỗ" thay vi "bỗng" trong Dolphin/Konsole).
+install_ibus_sync_mode() {
+    say "Bật IBus đồng bộ để không đảo thứ tự phím (có hiệu lực sau khi đăng nhập lại)"
+    mkdir -p "$(dirname "$IBUS_SYNC_ENV")"
+    printf '%s\n' "# Tu sinh boi H-OpenKey: giu thu tu Backspace/chu khi qua IBus." \
+        "IBUS_ENABLE_SYNC_MODE=true" > "$IBUS_SYNC_ENV"
+}
+
+xkb_root_dir() {
+    local root
+    root="$(pkg-config --variable=xkb_base xkeyboard-config 2>/dev/null || true)"
+    printf '%s' "${root:-/usr/share/X11/xkb}"
+}
+
+# xkeyboard-config da dang ky san layout "custom". Cai symbols vao ten nay
+# de Mutter doc dung keymap, sau do chi doi metadata hien thi cua entry.
+install_system_symbols() {
+    local symbols="$1"
+    local xkb_root
+    xkb_root="$(xkb_root_dir)"
+    [ -d "$xkb_root/symbols" ] \
+        || die "Không tìm thấy thư mục symbols trong XKB root: $xkb_root"
+    grep -q "Tu sinh boi H-OpenKey" "$symbols" \
+        || die "$symbols không phải symbols của H-OpenKey."
+    if [ -e "$xkb_root/symbols/custom" ] && \
+       ! grep -q "Tu sinh boi H-OpenKey" "$xkb_root/symbols/custom"; then
+        die "$xkb_root/symbols/custom đã thuộc cấu hình khác; không ghi đè."
+    fi
+    say "Cài symbols H-OpenKey vào $xkb_root/symbols/custom (cần mật khẩu sudo)"
+    sudo install -m0644 "$symbols" "$xkb_root/symbols/custom"
+    say "Đặt tên nguồn nhập thành H-OpenKey Layout"
+    update_xkb_layout_label "$xkb_root" install
+    if grep -q "Tu sinh boi H-OpenKey" \
+        "$xkb_root/symbols/hopenkey" 2>/dev/null; then
+        sudo rm -f "$xkb_root/symbols/hopenkey"
+    fi
 }
 
 configure_driver() {
@@ -389,26 +471,7 @@ configure_driver() {
     fi
     rm -f "$HOME/.config/openkey/xkb-pending-shell"
 
-    # xkeyboard-config da dang ky san layout "custom". Cai symbols vao ten nay
-    # de Mutter doc dung keymap, sau do chi doi metadata hien thi cua entry.
-    local xkb_root
-    xkb_root="$(pkg-config --variable=xkb_base xkeyboard-config 2>/dev/null || true)"
-    [ -n "$xkb_root" ] || xkb_root="/usr/share/X11/xkb"
-    [ -d "$xkb_root/symbols" ] \
-        || die "Không tìm thấy thư mục symbols trong XKB root: $xkb_root"
-    if [ -e "$xkb_root/symbols/custom" ] && \
-       ! grep -q "Tu sinh boi H-OpenKey" "$xkb_root/symbols/custom"; then
-        die "$xkb_root/symbols/custom đã thuộc cấu hình khác; không ghi đè."
-    fi
-    say "Cài symbols H-OpenKey vào $xkb_root/symbols/custom (cần mật khẩu sudo)"
-    sudo install -m0644 "$HOME/.config/xkb/symbols/hopenkey" \
-        "$xkb_root/symbols/custom"
-    say "Đặt tên nguồn nhập thành H-OpenKey Layout"
-    update_xkb_layout_label "$xkb_root" install
-    if grep -q "Tu sinh boi H-OpenKey" \
-        "$xkb_root/symbols/hopenkey" 2>/dev/null; then
-        sudo rm -f "$xkb_root/symbols/hopenkey"
-    fi
+    install_system_symbols "$HOME/.config/xkb/symbols/hopenkey"
 
     # Giữ nguyên IBus/Fcitx và các nguồn Nhật, Hàn đang có. Driver trực tiếp
     # không chiếm input-method slot; nó chỉ cần xkb:custom khi gõ tiếng Việt.
@@ -440,6 +503,58 @@ configure_driver() {
     fi
 }
 
+# --- cập nhật từ trong ứng dụng ---------------------------------------------
+
+# Chỉ hỏi mật khẩu khi tệp hệ thống thật sự khác bản mới, và chỉ hỏi một lần.
+update_system_files() {
+    local symbols="$HOME/.config/xkb/symbols/hopenkey"
+    "$WORK/build/ui/h-openkey" --install-driver-layout >/dev/null \
+        || die "Không sinh được layout bàn phím; vẫn giữ bản đang dùng."
+    if cmp -s "$symbols" "$(xkb_root_dir)/symbols/custom" && \
+       cmp -s "$SRC/packaging/70-h-openkey.rules" \
+              /etc/udev/rules.d/70-h-openkey.rules; then
+        return 0
+    fi
+    say "Hãy nhập mật khẩu trong hộp thoại để cập nhật layout bàn phím"
+    pkexec /bin/bash "$SRC/packaging/install.sh" --root-files "$symbols" \
+        >/dev/null \
+        || die "Chưa được cấp quyền cập nhật layout; vẫn giữ bản đang dùng."
+}
+
+restart_updated_service() {
+    printf '%s\n' "$1" > "$UPDATE_MARKER"
+    systemctl --user restart h-openkey.service || return 1
+    # Bản hỏng thường chết ngay khi mở driver; chờ quá một nhịp RestartSec.
+    sleep 4
+    systemctl --user is-active --quiet h-openkey.service && \
+        [ "$(systemctl --user show -P NRestarts h-openkey.service)" = "0" ]
+}
+
+update() {
+    [ -n "$LOCAL_SRC" ] || die "--update cần đi cùng --from-source."
+    fetch_source
+    local version
+    version="$(sed -n 's/^project(.* VERSION \([0-9.]*\).*/\1/p' "$SRC/CMakeLists.txt")"
+    mkdir -p "$(dirname "$UPDATE_MARKER")"
+
+    build
+    update_system_files
+
+    say "Đang thay bản mới và khởi động lại bộ gõ"
+    cp -p "$PREFIX/bin/h-openkey" "$WORK/h-openkey.old" \
+        || die "Không sao lưu được bản đang dùng."
+    install_build >/dev/null
+    install_ibus_sync_mode >/dev/null
+    if ! restart_updated_service "$version"; then
+        warn "Bản $version không chạy được, quay lại bản cũ"
+        install -m0755 "$WORK/h-openkey.old" "$PREFIX/bin/h-openkey"
+        systemctl --user reset-failed h-openkey.service 2>/dev/null || true
+        restart_updated_service "$version" || true
+        die "Cập nhật lên $version không thành công; đã quay lại bản cũ."
+    fi
+    say "Đã cập nhật lên H-OpenKey $version"
+}
+
 # --- chạy -------------------------------------------------------------------
 
 main() {
@@ -452,10 +567,12 @@ main() {
         install_deps
     fi
     fetch_source
-    build_install
+    build
+    install_build
     restore_other_ime_autostart
     install_driver_access
     configure_driver
+    install_ibus_sync_mode
 
     if [ "$NO_ENABLE" -eq 1 ]; then
         say "Xong. Bỏ qua bước bật service theo yêu cầu."
@@ -478,4 +595,18 @@ main() {
     fi
 }
 
-main "$@"
+case "$ROOT_STEP" in
+    deps)
+        install_deps
+        exit 0 ;;
+    files)
+        SRC="$(cd "$(dirname "$0")/.." && pwd)"
+        install_driver_access
+        install_system_symbols "$ROOT_SYMBOLS"
+        exit 0 ;;
+esac
+if [ "$UPDATE" -eq 1 ]; then
+    update
+else
+    main "$@"
+fi

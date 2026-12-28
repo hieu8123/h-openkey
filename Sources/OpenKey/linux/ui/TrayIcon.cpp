@@ -98,7 +98,7 @@ TrayIcon::TrayIcon(Config& config, OpenKeyCore& core, UpdateChecker& updates,
         tr("Kiểm tra cập nhật…"));
     connect(_updateAction, &QAction::triggered, this, [this] {
         if (_updates.hasAvailableRelease()) {
-            _updates.openAvailableRelease();
+            _updates.installAvailableRelease();
         } else {
             _updates.checkForUpdates(true);
         }
@@ -111,12 +111,15 @@ TrayIcon::TrayIcon(Config& config, OpenKeyCore& core, UpdateChecker& updates,
                    const QString& message, bool userInitiated) {
                 _updateAction->setEnabled(true);
                 _updateAction->setText(
-                    available ? tr("Tải H-OpenKey %1…").arg(version)
+                    available ? tr("Cập nhật lên H-OpenKey %1").arg(version)
                               : tr("Kiểm tra cập nhật…"));
                 _updateAction->setIcon(QIcon::fromTheme(
                     available ? QStringLiteral("software-update-available")
                               : QStringLiteral("view-refresh")));
-                if (available || userInitiated) {
+                // Kiem tra dinh ky thi moi ban moi chi nhac mot lan.
+                const bool firstNotice = available && version != _notifiedVersion;
+                if (firstNotice || userInitiated) {
+                    if (available) _notifiedVersion = version;
                     _updateNotificationPending = available;
                     _tray.showMessage(tr("H-OpenKey"), message,
                                       QSystemTrayIcon::Information, 8000);
@@ -125,8 +128,21 @@ TrayIcon::TrayIcon(Config& config, OpenKeyCore& core, UpdateChecker& updates,
     connect(&_tray, &QSystemTrayIcon::messageClicked, this, [this] {
         if (!_updateNotificationPending) return;
         _updateNotificationPending = false;
-        _updates.openAvailableRelease();
+        _updates.installAvailableRelease();
     });
+    connect(&_updates, &UpdateChecker::installProgress, this,
+            [this](const QString& message) {
+                _updateNotificationPending = false;
+                _updateAction->setEnabled(false);
+                _updateAction->setText(message);
+            });
+    connect(&_updates, &UpdateChecker::installFailed, this,
+            [this](const QString& message) {
+                _updateAction->setEnabled(true);
+                _updateAction->setText(tr("Cập nhật lên H-OpenKey %1")
+                                           .arg(_updates.availableVersion()));
+                showWarning(message);
+            });
 
     connect(_menu->addAction(tr("Công cụ chuyển mã…")), &QAction::triggered, this, [] {
         // Khong co cua so cha: bang dieu khien co the dang dong.
@@ -215,6 +231,12 @@ void TrayIcon::refresh() {
 }
 
 void TrayIcon::show() { _tray.show(); }
+
+void TrayIcon::showInfo(const QString& message) {
+    _updateNotificationPending = false;
+    _tray.showMessage(tr("H-OpenKey"), message, QSystemTrayIcon::Information,
+                      8000);
+}
 
 void TrayIcon::showWarning(const QString& message) {
     _updateNotificationPending = false;

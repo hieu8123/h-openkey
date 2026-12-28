@@ -128,11 +128,23 @@ MainWindow::MainWindow(Config& config, OpenKeyCore& core,
                 _updateStatus->setText(message);
                 _updateButton->setEnabled(true);
                 _updateButton->setText(
-                    available ? tr("Tải bản %1").arg(version)
+                    available ? tr("Cập nhật lên %1").arg(version)
                               : tr("Kiểm tra lại"));
                 _updateButton->setIcon(QIcon::fromTheme(
                     available ? QStringLiteral("software-update-available")
                               : QStringLiteral("view-refresh")));
+            });
+    connect(&_updates, &UpdateChecker::installProgress, this,
+            [this](const QString& message) {
+                _updateStatus->setText(message);
+                _updateButton->setEnabled(false);
+                _updateButton->setText(tr("Đang cập nhật…"));
+            });
+    connect(&_updates, &UpdateChecker::installFailed, this,
+            [this](const QString& message) {
+                _updateStatus->setText(message);
+                _updateButton->setEnabled(true);
+                _updateButton->setText(tr("Thử lại"));
             });
 
     refreshFromState();
@@ -384,7 +396,7 @@ QWidget* MainWindow::buildUpdateGroup(QWidget* parent) {
     _updateButton->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh")));
     connect(_updateButton, &QPushButton::clicked, this, [this] {
         if (_updates.hasAvailableRelease()) {
-            _updates.openAvailableRelease();
+            _updates.installAvailableRelease();
         } else {
             _updates.checkForUpdates(true);
         }

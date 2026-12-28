@@ -14,6 +14,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Quên tăng phiên bản thì ứng dụng báo "có bản mới" mãi dù đã cập nhật.
+      - name: Đối chiếu tag với phiên bản trong CMakeLists.txt
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="$(sed -n 's/^project(.* VERSION \([0-9.]*\).*/\1/p' Sources/OpenKey/linux/CMakeLists.txt)"
+          if [ "linux-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME nhưng CMakeLists.txt ghi $version"
+            exit 1
+          fi
+
       - name: Cài phụ thuộc
         run: |
           sudo apt-get update
