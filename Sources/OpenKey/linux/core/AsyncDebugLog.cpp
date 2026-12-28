@@ -180,7 +180,13 @@ bool AsyncDebugLog::setFileEnabled(bool enabled, const std::string& path) {
     std::unique_lock<std::mutex> lock(_state->control);
     if (enabled == _state->fileEnabled.load()) return true;
     if (enabled) {
-        const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC |
+        // Ghi noi tiep de giu lai lan loi truoc khi khoi dong lai. Xoay vong
+        // luc mo; ponytail: phien chay rat dai van co the vuot 5 MB.
+        struct stat st {};
+        if (stat(path.c_str(), &st) == 0 && st.st_size > 5 * 1024 * 1024) {
+            std::rename(path.c_str(), (path + ".1").c_str());
+        }
+        const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND |
                            O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd < 0) return false;
         fchmod(fd, 0600);

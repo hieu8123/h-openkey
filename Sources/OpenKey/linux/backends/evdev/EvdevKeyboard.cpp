@@ -15,6 +15,9 @@
 
 #include <cerrno>
 #include <cstring>
+#include <ctime>
+
+#include "DebugLog.h"
 
 namespace openkey {
 namespace {
@@ -168,7 +171,23 @@ bool EvdevKeyboard::tryAddDevice(const std::string& path, bool* permissionDenied
     }
 
     _devices.push_back({fd, path, true});
+    syncCapsLockFromLed(fd);
     return true;
+}
+
+// Den Caps cua ban phim that do compositor/X server bat tat theo trang thai
+// XKB that. Dem bam tu luc grab se nguoc neu Caps da bat truoc khi OpenKey khoi
+// dong. Chi doc MOT lan: ban phim cam lai sau do chua kip duoc X bat den, doc
+// den se tuong Caps dang tat trong khi X van dang khoa.
+void EvdevKeyboard::syncCapsLockFromLed(int fd) {
+    if (_capsLockKnown) return;
+    unsigned long supported[(LED_MAX / (sizeof(unsigned long) * 8)) + 1] = {};
+    if (ioctl(fd, EVIOCGBIT(EV_LED, sizeof(supported)), supported) < 0 ||
+        !bitSet(supported, LED_CAPSL)) return;
+    unsigned long leds[(LED_MAX / (sizeof(unsigned long) * 8)) + 1] = {};
+    if (ioctl(fd, EVIOCGLED(sizeof(leds)), leds) < 0) return;
+    _modifiers.setCapsLock(bitSet(leds, LED_CAPSL));
+    _capsLockKnown = true;
 }
 
 bool EvdevKeyboard::tryGrabPendingDevice(int fd) {
@@ -183,6 +202,7 @@ bool EvdevKeyboard::tryGrabPendingDevice(int fd) {
         if (device.fd != fd) continue;
         device.grabbedKeyboard = true;
         device.pendingKeyboard = false;
+        syncCapsLockFromLed(fd);
         publishPendingKeyboardCount();
         return true;
     }
@@ -231,11 +251,21 @@ void EvdevKeyboard::removeDevice(int fd) {
     // epoll thi vong lap su kien quay 100% CPU va bo go ngung phan hoi.
     epoll_ctl(_epollFd, EPOLL_CTL_DEL, fd, nullptr);
     close(fd);
+    std::set<uint16_t> heldKeys;
     for (size_t i = 0; i < _devices.size(); i++) {
         if (_devices[i].fd == fd) {
+            heldKeys.swap(_devices[i].heldKeys);
             _devices.erase(_devices.begin() + static_cast<long>(i));
             break;
         }
+    }
+    // Ban phim ngat ket noi luc dang giu phim (hay gap nhat la Shift) thi kernel
+    // khong con gui su kien nha: tu nha giup, khong thi Shift bi ket.
+    for (uint16_t code : heldKeys) {
+        struct input_event release {};
+        release.type = EV_KEY;
+        release.code = code;
+        handleEvent(release);
     }
     publishPendingKeyboardCount();
 }
@@ -300,8 +330,12 @@ bool EvdevKeyboard::start(std::string& error,
     // quet mat hang tram ms. Kernel se danh thuc fd nay chi khi thu muc doi.
     _inotifyFd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (_inotifyFd >= 0) {
+        // IN_ATTRIB: kernel tao node 0600 root, ~10 ms sau udev moi chgrp input.
+        // Chi nghe IN_CREATE thi mo node luc con EACCES va khong bao gio thu lai
+        // (ban phim khong day ket noi lai sau khi ngu se go ra Telex tho).
         _inputWatch = inotify_add_watch(
-            _inotifyFd, "/dev/input", IN_CREATE | IN_MOVED_TO | IN_DELETE);
+            _inotifyFd, "/dev/input",
+            IN_CREATE | IN_MOVED_TO | IN_DELETE | IN_ATTRIB);
         struct epoll_event notifyEvent {};
         notifyEvent.events = EPOLLIN;
         notifyEvent.data.fd = _inotifyFd;
@@ -359,6 +393,8 @@ void EvdevKeyboard::stop() {
         close(d.fd);
     }
     _devices.clear();
+    _modifiers = {};
+    _capsLockKnown = false;
     publishPendingKeyboardCount();
     if (_inotifyFd >= 0) {
         if (_inputWatch >= 0) inotify_rm_watch(_inotifyFd, _inputWatch);
@@ -416,7 +452,7 @@ void EvdevKeyboard::waitAndDispatch(int timeoutMs) {
                         buffer + offset);
                     if (changed->len > 0 &&
                         std::strncmp(changed->name, "event", 5) == 0 &&
-                        (changed->mask & (IN_CREATE | IN_MOVED_TO))) {
+                        (changed->mask & (IN_CREATE | IN_MOVED_TO | IN_ATTRIB))) {
                         needsRescan = true;
                     }
                     offset += sizeof(struct inotify_event) + changed->len;
@@ -446,8 +482,25 @@ void EvdevKeyboard::waitAndDispatch(int timeoutMs) {
             const ssize_t got = read(fd, &ev, sizeof(ev));
             if (got == static_cast<ssize_t>(sizeof(ev))) {
                 if (onDispatchState) onDispatchState(true);
+                if (ev.type == EV_SYN && ev.code == SYN_DROPPED) {
+                    // Luong driver doc khong kip: kernel da bo phim cua ban
+                    // phim that, chu go ra se thieu/lech so voi phim da bam.
+                    debugLog("evdev", "SYN_DROPPED tu ban phim that fd=%d", fd);
+                }
                 if (ev.type == EV_KEY && grabbedKeyboard) {
+                    for (Device& device : _devices) {
+                        if (device.fd != fd) continue;
+                        if (ev.value == 0) {
+                            device.heldKeys.erase(ev.code);
+                        } else {
+                            device.heldKeys.insert(ev.code);
+                        }
+                        break;
+                    }
                     handleEvent(ev);
+                } else if (ev.type == EV_LED && ev.code == LED_CAPSL &&
+                           grabbedKeyboard && _followCapsLed) {
+                    _modifiers.setCapsLock(ev.value != 0);
                 } else if (ev.type == EV_KEY && ev.value == 1 &&
                            isContextBreakKey(ev.code) && onContextBreak) {
                     onContextBreak();
@@ -478,39 +531,34 @@ void EvdevKeyboard::handleEvent(const struct input_event& ev) {
     // giong hanh vi go-lap ma X server/compositor van lam khi con quan ly
     // ban phim nay.
     const bool pressed = ev.value != 0;
-    const bool isEdge = ev.value != 2;
 
-    switch (ev.code) {
-        case KEY_LEFTSHIFT: case KEY_RIGHTSHIFT:
-            if (isEdge) _shift = pressed;
-            break;
-        case KEY_LEFTCTRL: case KEY_RIGHTCTRL:
-            if (isEdge) _ctrl = pressed;
-            break;
-        case KEY_LEFTALT: case KEY_RIGHTALT:
-            if (isEdge) _alt = pressed;
-            break;
-        case KEY_LEFTMETA: case KEY_RIGHTMETA:
-            if (isEdge) _super = pressed;
-            break;
-        case KEY_CAPSLOCK:
-            if (ev.value == 1) _capsLock = !_capsLock;
-            break;
-        default:
-            break;
-    }
+    _modifiers.onKey(ev.code, ev.value);
 
     if (!onKey) return;
+
+    // Do tre tu luc kernel nhan phim toi luc driver xu ly (evdev mac dinh dung
+    // CLOCK_REALTIME). Chi ghi khi cham ro, de log khong ngap.
+    if (debugLoggingEnabled() && ev.input_event_sec != 0) {
+        struct timespec now {};
+        clock_gettime(CLOCK_REALTIME, &now);
+        const long long lagMs =
+            (now.tv_sec - ev.input_event_sec) * 1000LL +
+            (now.tv_nsec / 1000 - ev.input_event_usec) / 1000;
+        if (lagMs >= 20) {
+            debugLog("evdev", "phim %u tre %lld ms truoc khi xu ly",
+                     static_cast<unsigned>(ev.code), lagMs);
+        }
+    }
 
     EvdevKeyEvent out;
     out.x11Keycode = static_cast<uint32_t>(ev.code) + kEvdevToX11;
     out.pressed = pressed;
     out.repeat = ev.value == 2;
-    out.shift = _shift;
-    out.capsLock = _capsLock;
-    out.ctrl = _ctrl;
-    out.alt = _alt;
-    out.super = _super;
+    out.shift = _modifiers.shift();
+    out.capsLock = _modifiers.capsLock();
+    out.ctrl = _modifiers.ctrl();
+    out.alt = _modifiers.alt();
+    out.super = _modifiers.super();
     onKey(out);
 }
 

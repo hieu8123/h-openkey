@@ -15,6 +15,7 @@
 #include <set>
 #include <thread>
 
+#include "AddressBarTracker.h"
 #include "CharCodec.h"
 #include "DebugLog.h"
 #include "DriverKeymap.h"
@@ -56,16 +57,21 @@ bool isModifier(uint16_t code) {
 // Chi doi nhom (group), khong dong toi Caps/Shift.
 class XkbGroupGuard {
 public:
-    void ensureDriverGroup() {
-        if (!load()) return;
+    // Cho log: "-" khong phai X11, "?" keymap khong co custom, "!" loi,
+    // "0/1*" nhom 0 trong khi custom la 1 va vua khoa lai.
+    std::string ensureDriverGroup() {
+        if (!load()) return "-";
         unsigned target = 0;
-        if (!readDriverGroup(target)) return;
+        if (!readDriverGroup(target)) return "?";
         XkbStateRec state{};
-        if (_getState(_display, kUseCoreKbd, &state) != 0) return;
-        if (state.group == target) return;
+        if (_getState(_display, kUseCoreKbd, &state) != 0) return "!";
+        const std::string seen =
+            std::to_string(state.group) + "/" + std::to_string(target);
+        if (state.group == target) return seen;
         DRIVER_LOG("nhom XKB %u khac custom %u, khoa lai", state.group, target);
         _lockGroup(_display, kUseCoreKbd, target);
         _sync(_display, 0);
+        return seen + "*";
     }
 
 private:
@@ -176,10 +182,12 @@ private:
     EvdevKeyboard _evdev;
     UInputKeyboard _uinput;
     XkbGroupGuard _xkbGroup; // chi dung tren luong worker
+    AddressBarTracker _addressBar; // chi dung tren luong worker
     std::set<uint16_t> _virtualKeysDown;
     std::set<uint16_t> _swallowedPhysicalKeys;
-    std::set<uint16_t> _tappedPhysicalKeys;
     bool _capsLock = false;
+    // Layout tu tinh CapsLock: driver khong phai dong toi phim CapsLock.
+    bool _layoutHandlesCaps = false;
     std::atomic<bool> _running{false};
     // 0 khi epoll dang ngu. Khac 0 khi da co event va duong dispatch chua tra
     // ve; moi event cap nhat lai moc nay. Watchdog chi doc atomic nay.
@@ -198,6 +206,11 @@ bool DriverBackend::start() {
         _error = "layout H-OpenKey chưa được cài đúng: " + _error;
         return false;
     }
+    _layoutHandlesCaps = driverXkbLayoutHandlesCapsLock();
+    _evdev.followCapsLed(_layoutHandlesCaps);
+    DRIVER_LOG("CapsLock: %s", _layoutHandlesCaps
+                                   ? "layout tu tinh"
+                                   : "layout cu, phai tat/bat CapsLock");
     if (!_uinput.start(_error)) return false;
 
     // UI_DEV_CREATE tra ve truoc khi udev va compositor mo xong thiet bi. Day
@@ -224,6 +237,7 @@ bool DriverBackend::start() {
     }
     _evdev.onKey = [this](const EvdevKeyEvent& ev) { handleKey(ev); };
     _evdev.onContextBreak = [this] {
+        _addressBar.onPointer();
         if (_contextBreakHandler) _contextBreakHandler();
     };
     _evdev.onDispatchState = [this](bool active) {
@@ -257,7 +271,6 @@ void DriverBackend::stop() {
     _uinput.stop();
     _virtualKeysDown.clear();
     _swallowedPhysicalKeys.clear();
-    _tappedPhysicalKeys.clear();
 }
 
 void DriverBackend::inputLoop() {
@@ -345,26 +358,30 @@ void DriverBackend::handleKey(const EvdevKeyEvent& raw) {
     }
 
     const uint16_t physical = static_cast<uint16_t>(ev.keycode - kEvdevToX11);
+    if (ev.pressed && !ev.repeat) {
+        _addressBar.onKeyPress(physical, ev.ctrl, ev.alt, ev.super);
+    }
     const KeyVerdict verdict = _secureInput.load(std::memory_order_acquire)
                                    ? KeyVerdict::Forward
                                    : (_handler ? _handler(ev) : KeyVerdict::Forward);
 
     if (!ev.pressed) {
         const bool wasSwallowed = _swallowedPhysicalKeys.erase(physical) > 0;
-        const bool wasTapped = _tappedPhysicalKeys.erase(physical) > 0;
-        if (isModifier(physical) || (!wasSwallowed && !wasTapped)) {
+        if (isModifier(physical) || !wasSwallowed) {
             forwardKey(ev);
         }
     } else if (verdict == KeyVerdict::Forward || isModifier(physical)) {
         if (isModifier(physical)) {
             forwardKey(ev);
+        } else if (!ev.repeat) {
+            // Giu trang thai "dang giu" that (game WASD, csTimer, ...): chi
+            // chuyen tiep press dau; release vat ly se nha phim ao.
+            sendVirtualKey(physical, 1);
         } else {
-            // Phim thuong duoc tap tron ven ngay khi kernel bao press. Neu giu
-            // phim, tung EV_KEY value=2 cua ban phim that lai thanh mot tap.
-            // Nhu vay compositor khong con mot key-down mo de tu sinh them mot
-            // luong repeat song song voi repeat ma driver dang chuyen tiep.
-            tapVirtualKey(physical);
-            if (!ev.repeat) _tappedPhysicalKeys.insert(physical);
+            // Bo repeat vat ly: compositor tu sinh repeat tu key-down dang mo,
+            // so lan khong khop voi so repeat core vua dem -> reset tu de core
+            // khong xoa/thay sai so ky tu o phim dau tiep theo.
+            if (_contextBreakHandler) _contextBreakHandler();
         }
     } else if (!ev.repeat) {
         _swallowedPhysicalKeys.insert(physical);
@@ -386,7 +403,8 @@ void DriverBackend::restoreHeldModifiers(const std::vector<uint16_t>& released) 
 }
 
 void DriverBackend::typeCodePoint(char32_t codePoint) {
-    const DriverKeyStroke stroke = driverKeyStrokeFor(codePoint);
+    const DriverKeyStroke stroke =
+        driverKeyStrokeFor(codePoint, _capsLock && _layoutHandlesCaps);
     if (stroke.evdevCode == 0) {
         DRIVER_LOG("khong co keycode cho U+%04X",
                    static_cast<unsigned>(codePoint));
@@ -404,45 +422,69 @@ void DriverBackend::typeCodePoint(char32_t codePoint) {
 
 void DriverBackend::sendResult(const DeleteRequest& del,
                                const std::u32string& out) {
-    DRIVER_LOG("sendResult: xoa %u phim, chen \"%s\"", del.keyPresses,
-               utf8Encode(out).c_str());
-
     // Chu co dau nam o level 3-8 cua layout custom; neu nhom XKB dang la us
     // thi chung thanh chu tron. Kiem truoc khi go, khong o duong phim ASCII.
+    std::string group = "-";
     for (char32_t cp : out) {
         const DriverKeyStroke stroke = driverKeyStrokeFor(cp);
         if (stroke.level3 || stroke.level5) {
-            _xkbGroup.ensureDriverGroup();
+            group = _xkbGroup.ensureDriverGroup();
             break;
         }
     }
+    const auto started = std::chrono::steady_clock::now();
 
-    // Ket qua core da mang dung hoa/thuong. Trung hoa toan bo modifier va Caps
-    // trong vai su kien nay de XKB khong bien doi ket qua them lan nua, sau do
-    // tra lai dung trang thai ma nguoi dung dang giu.
+    // Ket qua core da mang dung hoa/thuong. Nha moi modifier dang giu de XKB
+    // khong bien doi them lan nua, sau do tra lai dung trang thai cu. CapsLock
+    // thi tinh vao Shift trong typeCodePoint(); chi layout cu moi phai tat/bat.
     _uinput.beginBatch();
     const std::vector<uint16_t> released = releaseHeldModifiers();
-    if (_capsLock) tapVirtualKey(KEY_CAPSLOCK);
+    const bool toggleCaps = _capsLock && !_layoutHandlesCaps;
+    if (toggleCaps) tapVirtualKey(KEY_CAPSLOCK);
 
-    // Chrome co the dang hien goi y trong thanh dia chi va nuot lan
-    // Backspace dau tien. Tao mot ky tu tam roi xoa no de buoc o nhap
-    // chuyen sang trang thai van ban binh thuong truoc khi thay the dau.
-    if (del.keyPresses == 1 && !out.empty()) {
+    // Thanh dia chi Chromium tu dien va boi den phan goi y; Backspace dau tien
+    // chi xoa phan do. Shift+Left noi vung chon sang trai mot ky tu, nen phim ke
+    // tiep xoa ca goi y lan ky tu do ma khong sinh ky tu thua.
+    // Trong trang web thi KHONG chen gi them: dau cach dem tung lam o the/hashtag
+    // chot som va o cam dau cach mat chu ("khoong" -> "kông").
+    uint32_t backspaces = del.keyPresses;
+    const AddressBarState addressBar =
+        backspaces > 0 ? _addressBar.state() : AddressBarState::No;
+    if (addressBar == AddressBarState::Yes) {
+        sendVirtualKey(KEY_LEFTSHIFT, 1);
+        tapVirtualKey(KEY_LEFT);
+        sendVirtualKey(KEY_LEFTSHIFT, 0);
+        if (backspaces == 1 && !out.empty()) backspaces = 0;
+    } else if (addressBar == AddressBarState::Unknown && backspaces == 1 &&
+               !out.empty()) {
+        // Wayland/Firefox: khong nhan ra duoc o nhap, giu cach cu.
         tapVirtualKey(KEY_SPACE);
         tapVirtualKey(KEY_BACKSPACE);
     }
 
-    for (uint32_t i = 0; i < del.keyPresses; ++i) {
+    for (uint32_t i = 0; i < backspaces; ++i) {
         tapVirtualKey(KEY_BACKSPACE);
     }
     for (char32_t cp : out) typeCodePoint(cp);
 
-    if (_capsLock) tapVirtualKey(KEY_CAPSLOCK);
+    if (toggleCaps) tapVirtualKey(KEY_CAPSLOCK);
     restoreHeldModifiers(released);
-    if (!_uinput.endBatch()) {
+    const size_t events = _uinput.pendingCount();
+    const bool written = _uinput.endBatch();
+    if (!written) {
         _error = "không ghi được gói sự kiện vào /dev/uinput";
         _outputFailed.store(true, std::memory_order_release);
     }
+    const long long micros =
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started)
+            .count();
+    // Vi du: -2 +"ọn" g0/0 ev20 2.1ms   (xoa, chen, nhom/nhom custom, so su kien)
+    DRIVER_LOG("-%u +\"%s\" g%s ev%zu %.1fms%s%s%s", del.keyPresses,
+               utf8Encode(out).c_str(), group.c_str(), events, micros / 1000.0,
+               _capsLock ? " CAPS" : "",
+               addressBar == AddressBarState::Yes ? " URL" : "",
+               written ? "" : " LOI_GHI");
 }
 
 } // namespace

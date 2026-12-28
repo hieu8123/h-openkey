@@ -163,6 +163,28 @@ DriverKeyStroke asciiStroke(char32_t cp) {
     return DriverKeyStroke{code, shift, false, false};
 }
 
+bool isLetterKey(uint16_t code) {
+    return (code >= KEY_Q && code <= KEY_P) || (code >= KEY_A && code <= KEY_L) ||
+           (code >= KEY_Z && code <= KEY_M);
+}
+
+// Symbols H-OpenKey dang nam trong XKB root he thong, rong neu chua cai.
+std::string installedDriverSymbols() {
+    const std::filesystem::path systemCandidates[] = {
+        "/usr/share/X11/xkb/symbols/custom",
+        "/usr/share/xkeyboard-config-2/symbols/custom",
+    };
+    for (const auto& path : systemCandidates) {
+        std::ifstream file(path, std::ios::binary);
+        std::string contents((std::istreambuf_iterator<char>(file)),
+                             std::istreambuf_iterator<char>());
+        if (contents.find("Tu sinh boi H-OpenKey") != std::string::npos) {
+            return contents;
+        }
+    }
+    return {};
+}
+
 std::string xkbSymbol(char32_t cp) {
     if (cp == 0) return "NoSymbol";
     std::ostringstream out;
@@ -217,6 +239,17 @@ DriverKeyStroke driverKeyStrokeFor(char32_t codePoint) {
     return it == strokeMap().end() ? asciiStroke(codePoint) : it->second;
 }
 
+DriverKeyStroke driverKeyStrokeFor(char32_t codePoint, bool capsLock) {
+    DriverKeyStroke stroke = driverKeyStrokeFor(codePoint);
+    if (capsLock && isLetterKey(stroke.evdevCode)) stroke.shift = !stroke.shift;
+    return stroke;
+}
+
+bool driverXkbLayoutHandlesCapsLock() {
+    return installedDriverSymbols().find("EIGHT_LEVEL_ALPHABETIC") !=
+           std::string::npos;
+}
+
 std::string driverXkbSymbols() {
     const auto chars = mappedCharacters();
     std::ostringstream out;
@@ -234,7 +267,7 @@ std::string driverXkbSymbols() {
     for (size_t keyIndex = 0; keyIndex < std::size(kCarriers); ++keyIndex) {
         const size_t first = keyIndex * 6;
         out << "    key <" << kCarriers[keyIndex].xkbName
-            << "> { type[Group1]=\"EIGHT_LEVEL\", [ "
+            << "> { type[Group1]=\"EIGHT_LEVEL_ALPHABETIC\", [ "
             << kCarriers[keyIndex].lower << ", " << kCarriers[keyIndex].upper;
         for (size_t level = 0; level < 6; ++level) {
             const size_t at = first + level;
@@ -341,21 +374,7 @@ bool driverXkbLayoutIsInstalled(std::string& error) {
     // "custom" da co san trong registry xkeyboard-config. Chi can cai symbols
     // vao XKB root; nhu vay khong sua evdev.xml cua distro va khong can GNOME
     // Shell nap them mot ten layout moi.
-    const std::filesystem::path systemCandidates[] = {
-        "/usr/share/X11/xkb/symbols/custom",
-        "/usr/share/xkeyboard-config-2/symbols/custom",
-    };
-    bool hasSystemSymbols = false;
-    for (const auto& path : systemCandidates) {
-        std::ifstream file(path, std::ios::binary);
-        const std::string contents((std::istreambuf_iterator<char>(file)),
-                                   std::istreambuf_iterator<char>());
-        if (contents.find("Tu sinh boi H-OpenKey") != std::string::npos) {
-            hasSystemSymbols = true;
-            break;
-        }
-    }
-    if (!hasSystemSymbols) {
+    if (installedDriverSymbols().empty()) {
         error = "Mutter chưa thấy symbols H-OpenKey trong XKB root hệ thống; "
                 "hãy chạy lại trình cài đặt";
         return false;

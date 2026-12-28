@@ -18,8 +18,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
+
+#include "ModifierState.h"
 
 namespace openkey {
 
@@ -77,12 +80,18 @@ public:
     // bao sau vai giay ma khong can quet /dev/input theo timer.
     std::function<void(size_t)> onPendingKeyboardCountChanged;
 
+    // Theo den CapsLock cua ban phim that de bat kip khi ung dung khac doi
+    // CapsLock. Chi bat khi driver khong tu bam CapsLock, vi luc do den nhay
+    // theo phim cua chinh driver.
+    void followCapsLed(bool follow) { _followCapsLed = follow; }
+
 private:
     struct Device {
         int fd = -1;
         std::string path;
         bool grabbedKeyboard = false;
         bool pendingKeyboard = false;
+        std::set<uint16_t> heldKeys = {};
     };
 
     bool looksLikeKeyboard(int fd) const;
@@ -92,6 +101,7 @@ private:
     bool tryAddPointerDevice(const std::string& path);
     bool tryGrabPendingDevice(int fd);
     void removeDevice(int fd);
+    void syncCapsLockFromLed(int fd);
     void publishPendingKeyboardCount();
 
     std::vector<Device> _devices;
@@ -105,11 +115,9 @@ private:
 
     // Compositor/X server khong con thay phim bo tro nua sau khi grab, nen
     // phai tu dem lay: khong ai khac lam ho duoc.
-    bool _shift = false;
-    bool _ctrl = false;
-    bool _alt = false;
-    bool _super = false;
-    bool _capsLock = false;
+    ModifierState _modifiers;
+    bool _capsLockKnown = false;
+    bool _followCapsLed = false;
 };
 
 } // namespace openkey

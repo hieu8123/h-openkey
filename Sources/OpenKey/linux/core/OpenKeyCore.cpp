@@ -45,6 +45,29 @@ bool isModifierKey(uint32_t keycode) {
     }
 }
 
+bool isBracketKey(uint32_t keycode) {
+    return keycode == KEY_LEFT_BRACKET || keycode == KEY_RIGHT_BRACKET;
+}
+
+bool isLetterKey(uint32_t keycode) {
+    const uint16_t ch = keyCodeToCharacter(keycode);
+    return ch >= 'a' && ch <= 'z';
+}
+
+// Phim nay hien ra ky tu o hang tren (chu hoa, ! @ {...) hay khong, dung nhu
+// XKB: CapsLock chi dao phim chu; so va dau cau chi theo Shift.
+bool producesUpper(const KeyEvent& ev) {
+    return isLetterKey(ev.keycode) ? ev.shift != ev.capsLock : ev.shift;
+}
+
+// Co hoa/thuong theo quy uoc cua engine: 0 = khong, 1 = Shift, 2 = CapsLock.
+Uint8 engineCapsStatus(const KeyEvent& ev) {
+    // Telex go [ ] thanh ơ ư nen hai phim nay cung phai theo CapsLock.
+    const bool upper = isBracketKey(ev.keycode) ? ev.shift != ev.capsLock
+                                                : producesUpper(ev);
+    return upper ? (ev.shift ? 1 : 2) : 0;
+}
+
 // Phim khong sinh ky tu va co the lam con tro nhay cho khac. Engine khong biet
 // chung, nen ta tu ngat tu thay vi de chung roi vao bo dem.
 bool isNonTextKey(uint32_t keycode) {
@@ -300,7 +323,9 @@ KeyVerdict OpenKeyCore::onKey(const KeyEvent& ev) {
         return KeyVerdict::Forward;
     }
 
-    const Uint8 capsStatus = ev.shift ? 1 : (ev.capsLock ? 2 : 0);
+    const Uint8 capsStatus = engineCapsStatus(ev);
+    // Ky tu cua chinh phim vua bam, dung khi phai go lai no.
+    const uint32_t typedKey = ev.keycode | (producesUpper(ev) ? CAPS_MASK : 0);
 
     // Che do tieng Anh. Engine KHONG tu doc vLanguage — Engine.h chi khai bao
     // no, con viec chan lai la phan cua tang nen tang (xem OpenKey.mm dong 672
@@ -309,14 +334,14 @@ KeyVerdict OpenKeyCore::onKey(const KeyEvent& ev) {
     if (vLanguage == 0) {
         if (vUseMacro && vUseMacroInEnglishMode) {
             vEnglishMode(vKeyEventState::KeyDown, static_cast<Uint16>(ev.keycode),
-                         ev.shift || ev.capsLock, ev.otherControlKey());
+                         capsStatus != 0, ev.otherControlKey());
             if (_hook->code == vReplaceMaro) {
                 std::u32string text;
                 std::vector<SentChar> costs;
                 for (uint32_t data : _hook->macroData) {
                     appendEngineChar(data, text, costs);
                 }
-                appendEngineChar(ev.keycode | (capsStatus ? CAPS_MASK : 0), text, costs);
+                appendEngineChar(typedKey, text, costs);
                 emitResult(_hook->backspaceCount, text, costs);
                 return KeyVerdict::Swallow;
             }
@@ -329,12 +354,11 @@ KeyVerdict OpenKeyCore::onKey(const KeyEvent& ev) {
                     ev.otherControlKey());
 
     if (coreDebug()) {
-        debugLog("core",
-                 "keycode=%u caps=%u ctrl=%d code=%u ext=%u bs=%u nc=%u "
-                 "lang=%d input=%d",
-                 ev.keycode, capsStatus, (int)ev.otherControlKey(), _hook->code,
-                 _hook->extCode, _hook->backspaceCount, _hook->newCharCount,
-                 vLanguage, vInputType);
+        // Gon: chi in co khi khac mac dinh (caps, ctrl, che do tieng Anh).
+        debugLog("core", "k%u c%u e%u bs%u nc%u%s%s%s", ev.keycode,
+                 _hook->code, _hook->extCode, _hook->backspaceCount,
+                 _hook->newCharCount, capsStatus ? " CAPS" : "",
+                 ev.otherControlKey() ? " CTRL" : "", vLanguage ? "" : " EN");
     }
 
     if (_hook->code == vDoNothing) {
@@ -367,13 +391,21 @@ KeyVerdict OpenKeyCore::onKey(const KeyEvent& ev) {
         const int n = _hook->newCharCount;
         if (n > 0 && n <= MAX_BUFF) {
             for (int i = n - 1; i >= 0; i--) {
-                appendEngineChar(_hook->charData[i], text, costs);
+                uint32_t data = _hook->charData[i];
+                // Engine giu [ ] theo Shift XOR CapsLock (de ra Ơ/Ư), nhung khi
+                // go lai chinh dau ngoac thi CapsLock khong duoc bien thanh { }.
+                if (ev.capsLock &&
+                    !(data & (CHAR_CODE_MASK | PURE_CHARACTER_MASK)) &&
+                    isBracketKey(data & CHAR_MASK)) {
+                    data ^= CAPS_MASK;
+                }
+                appendEngineChar(data, text, costs);
             }
         }
 
         if (_hook->code == vRestore || _hook->code == vRestoreAndStartNewSession) {
             // Tu khong hop le: tra lai nguyen phim vua bam.
-            appendEngineChar(ev.keycode | (capsStatus ? CAPS_MASK : 0), text, costs);
+            appendEngineChar(typedKey, text, costs);
         }
 
         emitResult(_hook->backspaceCount, text, costs);
@@ -394,7 +426,7 @@ KeyVerdict OpenKeyCore::onKey(const KeyEvent& ev) {
             appendEngineChar(data, text, costs);
         }
         // Phim kich hoat macro cung phai duoc go ra.
-        appendEngineChar(ev.keycode | (capsStatus ? CAPS_MASK : 0), text, costs);
+        appendEngineChar(typedKey, text, costs);
 
         emitResult(_hook->backspaceCount, text, costs);
         return KeyVerdict::Swallow;

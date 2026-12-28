@@ -36,7 +36,8 @@ uint32_t keycodeForChar(char c) {
 }
 
 // Go mot chuoi ky tu. Chu hoa trong `keys` nghia la giu Shift.
-std::string typeKeys(const std::string& keys, int inputType, int codeTable) {
+std::string typeKeys(const std::string& keys, int inputType, int codeTable,
+                     bool capsLock = false) {
     openkey::resetAppStateToDefault();
     vInputType = inputType;
     vCodeTable = codeTable;
@@ -49,8 +50,13 @@ std::string typeKeys(const std::string& keys, int inputType, int codeTable) {
     for (char c : keys) {
         openkey::KeyEvent ev;
         ev.pressed = true;
-        ev.shift = (c >= 'A' && c <= 'Z');
-        const char lower = ev.shift ? static_cast<char>(c - 'A' + 'a') : c;
+        static const std::map<char, char> shifted = {
+            {'!', '1'}, {'%', '5'}, {'{', '['}, {'}', ']'}};
+        const auto symbol = shifted.find(c);
+        ev.shift = (c >= 'A' && c <= 'Z') || symbol != shifted.end();
+        ev.capsLock = capsLock;
+        const char lower = symbol != shifted.end() ? symbol->second
+                           : ev.shift ? static_cast<char>(c - 'A' + 'a') : c;
         ev.keycode = keycodeForChar(lower);
         if (ev.keycode == 0) {
             std::printf("  [canh bao] khong biet phim '%c'\n", c);
@@ -92,6 +98,20 @@ void telexTests() {
     check("hoaf (kieu cu)", typeKeys("hoaf", vTelex, 0), "hòa");
     check("nhuwng", typeKeys("nhuwng", vTelex, 0), "nhưng");
     check("Vieejt Nam", typeKeys("Vieejt Nam", vTelex, 0), "Việt Nam");
+    // CapsLock: chu hoa; Shift + CapsLock ra chu thuong nhu XKB.
+    check("caps vieejt", typeKeys("vieejt", vTelex, 0, true), "VIỆT");
+    check("caps Vieejt", typeKeys("Vieejt", vTelex, 0, true), "vIỆT");
+    check("caps VIEEJT", typeKeys("VIEEJT", vTelex, 0, true), "việt");
+    // CapsLock khong duoc bien dau ngoac thanh { }, nhung ơ/ư van phai hoa.
+    check("caps [", typeKeys("[", vTelex, 0, true), "Ơ");
+    check("caps [[", typeKeys("[[", vTelex, 0, true), "[");
+    check("caps ]]", typeKeys("]]", vTelex, 0, true), "]");
+    check("caps {{", typeKeys("{{", vTelex, 0, true), "{");
+    check("{{", typeKeys("{{", vTelex, 0), "{");
+    check("Shift giua tu", typeKeys("uwOwng", vTelex, 0), "ưƠng");
+    check("caps Shift giua tu", typeKeys("uwOwng", vTelex, 0, true), "ƯơNG");
+    check("Shift o phim dau", typeKeys("vieejT", vTelex, 0), "việT");
+    check("caps khoong!", typeKeys("khoong!", vTelex, 0, true), "KHÔNG!");
 }
 
 void vniTests() {
@@ -100,6 +120,11 @@ void vniTests() {
     check("d9", typeKeys("d9", vVNI, 0), "đ");
     check("vie6t5", typeKeys("vie6t5", vVNI, 0), "việt");
     check("tie6ng1", typeKeys("tie6ng1", vVNI, 0), "tiếng");
+    // Shift + so la dau cau, CapsLock bat cung khong duoc nuot thanh dau thanh.
+    check("a5%", typeKeys("a5%", vVNI, 0), "ạ%");
+    check("caps vie6t5", typeKeys("vie6t5", vVNI, 0, true), "VIỆT");
+    check("caps a5%", typeKeys("a5%", vVNI, 0, true), "Ạ%");
+    check("caps kho6ng!", typeKeys("kho6ng!", vVNI, 0, true), "KHÔNG!");
 }
 
 void modernOrthographyTest() {

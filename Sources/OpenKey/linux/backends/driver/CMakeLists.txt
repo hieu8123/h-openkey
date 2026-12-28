@@ -1,4 +1,5 @@
 add_library(openkey_driver STATIC
+    AddressBarTracker.cpp
     DriverBackend.cpp
     DriverKeymap.cpp
     UInputKeyboard.cpp

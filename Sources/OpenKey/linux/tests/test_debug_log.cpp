@@ -1,4 +1,5 @@
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <cstdlib>
 #include <filesystem>
@@ -37,6 +38,8 @@ int main() {
           "stderr khong duoc bao nham la dang ghi file");
     check(openkey::setDebugLogging(true), "UI mo duoc file log");
     check(openkey::debugFileLoggingEnabled(), "trang thai file da bat");
+    check(access((openkey::debugLogPath() + ".on").c_str(), F_OK) == 0,
+          "bat log phai de lai dau de khoi dong lai van bat");
 
     openkey::debugLog("test", "noi dung can drain truoc khi dong");
     std::vector<std::thread> producers;
@@ -50,6 +53,8 @@ int main() {
     for (auto& producer : producers) producer.join();
     check(openkey::setDebugLogging(false), "UI dong duoc file log");
     check(!openkey::debugFileLoggingEnabled(), "trang thai file da tat");
+    check(access((openkey::debugLogPath() + ".on").c_str(), F_OK) != 0,
+          "tat log phai xoa dau bat");
 
     const std::string path = openkey::debugLogPath();
     struct stat info {};

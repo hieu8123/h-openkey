@@ -7,6 +7,7 @@
 #include "AsyncDebugLog.h"
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <cstdarg>
 #include <cstdio>
@@ -38,8 +39,28 @@ const std::string& debugLogPath() {
     return path;
 }
 
+namespace {
+
+// Co danh dau "dang bat" song qua lan khoi dong lai: loi thuong xay ra luc
+// service vua bi khoi dong lai, nen log phai co san truoc khi nguoi dung kip bat.
+std::string enabledMarkerPath() { return debugLogPath() + ".on"; }
+
+} // namespace
+
 bool setDebugLogging(bool on) {
-    return AsyncDebugLog::instance().setFileEnabled(on, debugLogPath());
+    const bool ok = AsyncDebugLog::instance().setFileEnabled(on, debugLogPath());
+    if (ok && on) {
+        if (FILE* marker = std::fopen(enabledMarkerPath().c_str(), "w")) {
+            std::fclose(marker);
+        }
+    } else if (ok) {
+        std::remove(enabledMarkerPath().c_str());
+    }
+    return ok;
+}
+
+void restoreDebugLogging() {
+    if (access(enabledMarkerPath().c_str(), F_OK) == 0) setDebugLogging(true);
 }
 
 bool debugLoggingEnabled() {

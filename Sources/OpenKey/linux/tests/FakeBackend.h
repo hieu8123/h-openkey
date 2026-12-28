@@ -43,8 +43,12 @@ public:
 
     void forwardKey(const KeyEvent& ev) override {
         forwardCalls++;
-        const uint16_t ch = keyCodeToCharacter(
-            ev.keycode | ((ev.shift || ev.capsLock) ? CAPS_MASK : 0));
+        // Nhu XKB: CapsLock chi dao phim chu, so va dau cau chi theo Shift.
+        const uint16_t base = keyCodeToCharacter(ev.keycode);
+        const bool letter = base >= 'a' && base <= 'z';
+        const bool upper = letter ? ev.shift != ev.capsLock : ev.shift;
+        const uint16_t ch =
+            keyCodeToCharacter(ev.keycode | (upper ? CAPS_MASK : 0));
         if (ch != 0) {
             utf8Append(buffer, static_cast<char32_t>(ch));
         }

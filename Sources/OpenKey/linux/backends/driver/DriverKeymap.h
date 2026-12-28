@@ -36,6 +36,15 @@ const std::vector<uint16_t>& driverReservedKeycodes();
 // ho tro.
 DriverKeyStroke driverKeyStrokeFor(char32_t codePoint);
 
+// Nhu tren nhung tinh ca CapsLock: phim chu trong XKB lay Shift XOR CapsLock,
+// nen khi CapsLock dang bat thi dao Shift thay vi tat/bat CapsLock. Phim so va
+// dau cau khong chiu anh huong cua CapsLock.
+DriverKeyStroke driverKeyStrokeFor(char32_t codePoint, bool capsLock);
+
+// Layout da cai trong XKB root co tinh CapsLock cho cac level tieng Viet khong.
+// Ban cai truoc 28/12/2026 thi khong, driver phai tat/bat CapsLock nhu cu.
+bool driverXkbLayoutHandlesCapsLock();
+
 // Noi dung ~/.config/xkb/symbols/hopenkey. Sinh tu cung bang voi ham tren de
 // code va layout khong bao gio lech nhau.
 std::string driverXkbSymbols();

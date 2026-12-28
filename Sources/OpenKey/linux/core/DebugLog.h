@@ -20,6 +20,9 @@ namespace openkey {
 // mo duoc file.
 bool setDebugLogging(bool on);
 
+// Goi luc khoi dong: neu lan truoc nguoi dung de log bat thi bat lai.
+void restoreDebugLogging();
+
 bool debugLoggingEnabled();
 
 // Chỉ phản ánh file do công tắc UI mở. OPENKEY_DEBUG=1 có thể bật stderr độc

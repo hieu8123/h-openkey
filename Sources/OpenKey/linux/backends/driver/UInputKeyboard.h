@@ -38,6 +38,7 @@ public:
     // canh phim. Khong co timer: endBatch() ghi ngay trong cung lan xu ly phim.
     void beginBatch();
     bool endBatch();
+    size_t pendingCount() const { return _pending.size(); }
 
 private:
     bool emit(uint16_t type, uint16_t code, int32_t value);

@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <random>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -13,8 +14,10 @@
 #include <tuple>
 #include <vector>
 
+#include "AddressBarTracker.h"
 #include "DriverKeymap.h"
 #include "EvdevKeyboard.h"
+#include "ModifierState.h"
 #include "UInputKeyboard.h"
 
 namespace {
@@ -119,6 +122,60 @@ void testMappings() {
           "tap-to-click tren touchpad phai ngat ngu canh go");
 }
 
+void tapCapsLock(xkb_state* state) {
+    xkb_state_update_key(state, KEY_CAPSLOCK + 8, XKB_KEY_DOWN);
+    xkb_state_update_key(state, KEY_CAPSLOCK + 8, XKB_KEY_UP);
+}
+
+// CapsLock dang bat: moi ky tu, ca hoa lan thuong, phai ra dung ma driver
+// khong dong toi phim CapsLock.
+void testCapsLock(xkb_state* state) {
+    std::vector<char32_t> chars = vietnameseCharacters();
+    for (char32_t cp = U' '; cp <= U'~'; ++cp) chars.push_back(cp);
+    tapCapsLock(state);
+    for (char32_t cp : chars) {
+        const char32_t got =
+            typeStroke(state, openkey::driverKeyStrokeFor(cp, true));
+        if (got != cp) {
+            std::printf("FAIL: CapsLock bat, U+%04X thanh U+%04X\n",
+                        static_cast<unsigned>(cp), static_cast<unsigned>(got));
+            failures++;
+        }
+    }
+    check(xkb_state_mod_name_is_active(state, XKB_MOD_NAME_CAPS,
+                                       XKB_STATE_MODS_LOCKED) == 1,
+          "CapsLock phai con nguyen sau khi go");
+    tapCapsLock(state);
+}
+
+// Bam/nha Shift, Ctrl va CapsLock dan xen bat ky: trang thai driver tu tinh
+// phai luon trung voi XKB, ke ca khi go luc chua kip nha CapsLock.
+void testModifierStateMatchesXkb(xkb_state* state) {
+    const uint16_t keys[] = {KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTCTRL,
+                             KEY_RIGHTCTRL, KEY_CAPSLOCK};
+    openkey::ModifierState modifiers;
+    std::set<uint16_t> held;
+    std::mt19937 random(20261228);
+    for (int step = 0; step < 20000; ++step) {
+        const uint16_t code = keys[random() % std::size(keys)];
+        const bool down = held.insert(code).second;
+        if (!down) held.erase(code);
+        xkb_state_update_key(state, code + 8, down ? XKB_KEY_DOWN : XKB_KEY_UP);
+        modifiers.onKey(code, down ? 1 : 0);
+        if (down) modifiers.onKey(code, 2); // tu lap khong duoc doi gi
+        auto active = [state](const char* name) {
+            return xkb_state_mod_name_is_active(state, name,
+                                                XKB_STATE_MODS_EFFECTIVE) == 1;
+        };
+        if (modifiers.shift() != active(XKB_MOD_NAME_SHIFT) ||
+            modifiers.ctrl() != active(XKB_MOD_NAME_CTRL) ||
+            modifiers.capsLock() != active(XKB_MOD_NAME_CAPS)) {
+            check(false, "trang thai Shift/Ctrl/CapsLock lech voi XKB");
+            return;
+        }
+    }
+}
+
 void testGeneratedXkb() {
     char pattern[] = "/tmp/h-openkey-xkb-XXXXXX";
     const char* made = mkdtemp(pattern);
@@ -158,6 +215,8 @@ void testGeneratedXkb() {
                   "XKB phai giu dung ASCII hoa");
             check(typeStroke(state, openkey::driverKeyStrokeFor(U'@')) == U'@',
                   "XKB phai giu dung dau ASCII Shift");
+            testCapsLock(state);
+            testModifierStateMatchesXkb(state);
             xkb_state_unref(state);
         }
         xkb_keymap_unref(keymap);
@@ -209,6 +268,26 @@ void testXkbGroupFromRulesNames() {
           "thuoc tinh hong khong duoc tra ve nhom");
 }
 
+void testAddressBarHelpers() {
+    check(openkey::isChromiumClass("Google-chrome") &&
+              openkey::isChromiumClass("Brave-browser"),
+          "phai nhan ra trinh duyet nhan Chromium");
+    check(!openkey::isChromiumClass("dolphin") &&
+              !openkey::isChromiumClass("Code") &&
+              !openkey::isChromiumClass(""),
+          "ung dung khac khong duoc coi la trinh duyet");
+    check(openkey::isNewTabTitle("New Tab - Google Chrome") &&
+              openkey::isNewTabTitle("Thẻ mới - Google Chrome") &&
+              !openkey::isNewTabTitle("Google - Google Chrome"),
+          "chi trang the moi moi duoc coi la thanh dia chi");
+    check(openkey::isToolbarOffset(60, 1.0) && openkey::isToolbarOffset(120, 2.0),
+          "bam vao thanh cong cu");
+    check(!openkey::isToolbarOffset(100, 1.0) &&
+              !openkey::isToolbarOffset(200, 2.0) &&
+              !openkey::isToolbarOffset(-5, 1.0),
+          "bam vao trang hoac ngoai cua so");
+}
+
 void testUInputCanCreateDevice() {
     if (access("/dev/uinput", W_OK) != 0) {
         std::printf("SKIP: chua co quyen /dev/uinput\n");
@@ -227,6 +306,7 @@ int main() {
     testGeneratedXkb();
     testLayoutInstaller();
     testXkbGroupFromRulesNames();
+    testAddressBarHelpers();
     testUInputCanCreateDevice();
     if (failures == 0) {
         std::printf("Tat ca kiem thu driver deu dat.\n");
