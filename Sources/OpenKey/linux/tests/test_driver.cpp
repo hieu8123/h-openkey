@@ -14,8 +14,8 @@
 #include <tuple>
 #include <vector>
 
-#include "AddressBarTracker.h"
 #include "DriverKeymap.h"
+#include "FocusedApp.h"
 #include "EvdevKeyboard.h"
 #include "ModifierState.h"
 #include "UInputKeyboard.h"
@@ -268,24 +268,21 @@ void testXkbGroupFromRulesNames() {
           "thuoc tinh hong khong duoc tra ve nhom");
 }
 
-void testAddressBarHelpers() {
-    check(openkey::isChromiumClass("Google-chrome") &&
-              openkey::isChromiumClass("Brave-browser"),
-          "phai nhan ra trinh duyet nhan Chromium");
-    check(!openkey::isChromiumClass("dolphin") &&
-              !openkey::isChromiumClass("Code") &&
-              !openkey::isChromiumClass(""),
-          "ung dung khac khong duoc coi la trinh duyet");
-    check(openkey::isNewTabTitle("New Tab - Google Chrome") &&
-              openkey::isNewTabTitle("Thẻ mới - Google Chrome") &&
-              !openkey::isNewTabTitle("Google - Google Chrome"),
-          "chi trang the moi moi duoc coi la thanh dia chi");
-    check(openkey::isToolbarOffset(60, 1.0) && openkey::isToolbarOffset(120, 2.0),
-          "bam vao thanh cong cu");
-    check(!openkey::isToolbarOffset(100, 1.0) &&
-              !openkey::isToolbarOffset(200, 2.0) &&
-              !openkey::isToolbarOffset(-5, 1.0),
-          "bam vao trang hoac ngoai cua so");
+void testReplacePolicy() {
+    for (const char* name : {"Google-chrome", "Brave-browser", "firefox",
+                             "libreoffice-calc"}) {
+        const auto policy = openkey::replacePolicyForClass(name);
+        check(policy.padSuggestion && !policy.waitAfterDelete,
+              "o nhap co the tu dien goi y phai duoc go dem");
+    }
+    const auto writer = openkey::replacePolicyForClass("libreoffice-writer");
+    check(writer.waitAfterDelete && !writer.padSuggestion,
+          "Writer phai nghi giua xoa va go");
+    for (const char* name : {"dolphin", "Code", "Gnome-terminal", ""}) {
+        const auto policy = openkey::replacePolicyForClass(name);
+        check(!policy.padSuggestion && !policy.waitAfterDelete,
+              "ung dung khac chi can Backspace thuong");
+    }
 }
 
 void testUInputCanCreateDevice() {
@@ -306,7 +303,7 @@ int main() {
     testGeneratedXkb();
     testLayoutInstaller();
     testXkbGroupFromRulesNames();
-    testAddressBarHelpers();
+    testReplacePolicy();
     testUInputCanCreateDevice();
     if (failures == 0) {
         std::printf("Tat ca kiem thu driver deu dat.\n");

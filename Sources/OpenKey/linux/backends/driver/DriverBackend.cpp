@@ -15,10 +15,10 @@
 #include <set>
 #include <thread>
 
-#include "AddressBarTracker.h"
 #include "CharCodec.h"
 #include "DebugLog.h"
 #include "DriverKeymap.h"
+#include "FocusedApp.h"
 #include "EvdevKeyboard.h"
 #include "UInputKeyboard.h"
 
@@ -182,7 +182,6 @@ private:
     EvdevKeyboard _evdev;
     UInputKeyboard _uinput;
     XkbGroupGuard _xkbGroup; // chi dung tren luong worker
-    AddressBarTracker _addressBar; // chi dung tren luong worker
     std::set<uint16_t> _virtualKeysDown;
     std::set<uint16_t> _swallowedPhysicalKeys;
     bool _capsLock = false;
@@ -237,7 +236,6 @@ bool DriverBackend::start() {
     }
     _evdev.onKey = [this](const EvdevKeyEvent& ev) { handleKey(ev); };
     _evdev.onContextBreak = [this] {
-        _addressBar.onPointer();
         if (_contextBreakHandler) _contextBreakHandler();
     };
     _evdev.onDispatchState = [this](bool active) {
@@ -358,9 +356,6 @@ void DriverBackend::handleKey(const EvdevKeyEvent& raw) {
     }
 
     const uint16_t physical = static_cast<uint16_t>(ev.keycode - kEvdevToX11);
-    if (ev.pressed && !ev.repeat) {
-        _addressBar.onKeyPress(physical, ev.ctrl, ev.alt, ev.super);
-    }
     const KeyVerdict verdict = _secureInput.load(std::memory_order_acquire)
                                    ? KeyVerdict::Forward
                                    : (_handler ? _handler(ev) : KeyVerdict::Forward);
@@ -442,35 +437,33 @@ void DriverBackend::sendResult(const DeleteRequest& del,
     const bool toggleCaps = _capsLock && !_layoutHandlesCaps;
     if (toggleCaps) tapVirtualKey(KEY_CAPSLOCK);
 
-    // Thanh dia chi Chromium tu dien va boi den phan goi y; Backspace dau tien
-    // chi xoa phan do. Shift+Left noi vung chon sang trai mot ky tu, nen phim ke
-    // tiep xoa ca goi y lan ky tu do ma khong sinh ky tu thua.
-    // Trong trang web thi KHONG chen gi them: dau cach dem tung lam o the/hashtag
-    // chot som va o cam dau cach mat chu ("khoong" -> "kông").
-    uint32_t backspaces = del.keyPresses;
-    const AddressBarState addressBar =
-        backspaces > 0 ? _addressBar.state() : AddressBarState::No;
-    if (addressBar == AddressBarState::Yes) {
-        sendVirtualKey(KEY_LEFTSHIFT, 1);
-        tapVirtualKey(KEY_LEFT);
-        sendVirtualKey(KEY_LEFTSHIFT, 0);
-        if (backspaces == 1 && !out.empty()) backspaces = 0;
-    } else if (addressBar == AddressBarState::Unknown && backspaces == 1 &&
-               !out.empty()) {
-        // Wayland/Firefox: khong nhan ra duoc o nhap, giu cach cu.
-        tapVirtualKey(KEY_SPACE);
+    // Chi them phim khi that su thay chu; xem FocusedApp.h ve ly do tung cach.
+    // Chu dem la chu cai chu khong phai dau cach: dau cach lam o the/hashtag
+    // chot som va bi o cam dau cach nuot mat ("khoong" -> "kông").
+    const uint32_t backspaces = del.keyPresses;
+    const ReplacePolicy policy =
+        backspaces > 0 ? focusedReplacePolicy() : ReplacePolicy{};
+    if (policy.padSuggestion) {
+        tapVirtualKey(KEY_Q);
         tapVirtualKey(KEY_BACKSPACE);
     }
-
     for (uint32_t i = 0; i < backspaces; ++i) {
         tapVirtualKey(KEY_BACKSPACE);
+    }
+    size_t events = 0;
+    bool written = true;
+    if (policy.waitAfterDelete && !out.empty()) {
+        events = _uinput.pendingCount();
+        written = _uinput.endBatch();
+        std::this_thread::sleep_for(deleteSettleTime(backspaces));
+        _uinput.beginBatch();
     }
     for (char32_t cp : out) typeCodePoint(cp);
 
     if (toggleCaps) tapVirtualKey(KEY_CAPSLOCK);
     restoreHeldModifiers(released);
-    const size_t events = _uinput.pendingCount();
-    const bool written = _uinput.endBatch();
+    events += _uinput.pendingCount();
+    written = _uinput.endBatch() && written;
     if (!written) {
         _error = "không ghi được gói sự kiện vào /dev/uinput";
         _outputFailed.store(true, std::memory_order_release);
@@ -483,7 +476,7 @@ void DriverBackend::sendResult(const DeleteRequest& del,
     DRIVER_LOG("-%u +\"%s\" g%s ev%zu %.1fms%s%s%s", del.keyPresses,
                utf8Encode(out).c_str(), group.c_str(), events, micros / 1000.0,
                _capsLock ? " CAPS" : "",
-               addressBar == AddressBarState::Yes ? " URL" : "",
+               policy.padSuggestion ? " DEM" : policy.waitAfterDelete ? " CHO" : "",
                written ? "" : " LOI_GHI");
 }
 

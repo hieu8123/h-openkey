@@ -6,6 +6,14 @@
 
 ## H-OpenKey (Linux)
 
+##### Version 1.3.7: (30/12/2026)
+
+- Ô có gợi ý tự điền (ô tìm kiếm trên web, thanh địa chỉ, ô LibreOffice Calc)
+  không còn thừa chữ ("hooàng" thay vì "hoàng"). Bộ gõ gõ đệm một chữ cái để xoá
+  phần gợi ý, không còn đoán con trỏ đang ở thanh địa chỉ hay trong trang.
+- LibreOffice Writer: không còn mất chữ có dấu ("Day la" thay vì "Đây là").
+  Writer chạy Backspace bất đồng bộ nên bộ gõ nghỉ 35–60 ms giữa xoá và gõ lại.
+
 ##### Version 1.3.6: (28/12/2026)
 
 - Nút **Cập nhật** tự tải bản mới, đối chiếu SHA-256, biên dịch, cài rồi khởi
